@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>sooop</title>
+    <link rel="icon" href="logo.svg">
+    <link rel="stylesheet" href="style.css">
+    <script src="qr.js" defer></script>
+    <script type="module" src="room.js"></script>
+</head>
+
+<body>
+    <header><img src="logo.svg" alt="sooop" height="80">
+        <button class="circle" id="connect"><span id="beam" aria-hidden="true"></span><span id="status"
+                aria-live="polite">Connect</span></button>
+    </header>
+    <main>
+        <section class="editor">
+            <textarea id="note" maxlength="1000000" aria-label="Shared text"
+                placeholder="Start writing something or paste here ..."></textarea>
+            <div class="tools">
+                <span id="count" role="meter" aria-label="Text length" aria-valuemin="0" aria-valuemax="1000000"></span>
+                <div hidden id="conflict"><button id="keep">Keep mine</button><button id="load">Load theirs</button>
+                </div>
+                <!-- <div class="actions">
+                    <button id="paste" aria-label="Paste">
+                    </button><button id="copy" aria-label="Copy text"></button>
+                    <button id="clear" aria-label="Clear text"></button>
+                </div> -->
+            </div>
+        </section>
+        <section class="uploads">
+            <button id="drop"><img src="upload.svg" alt=""><span>Drag and Drop</span></button>
+            <input id="picker" type="file" multiple hidden>
+            <div id="files"></div>
+        </section>
+    </main>
+    <footer>
+        <p>No Login. No Cost. No Data leak</p>
+        <!-- <nav>
+            <a href="https://github.com/mesupriyomahato">Github</a><a
+                href="https://www.instagram.com/supriyomahato/">Founder</a><a
+                href="https://github.com/sponsors/mesupriyomahato">Sponsor</a>
+        </nav> -->
+    </footer>
+    <dialog id="login" aria-label="Connect">
+        <form>
+            <div class="switch"><button type="button" id="host" aria-pressed="true">Share</button><button type="button"
+                    id="join" aria-pressed="false">Receive</button></div>
+            <div class="view" id="outgoing">
+                <img class="word" src="share.svg" alt="Share">
+                <span>Enter this code on the other device</span>
+                <button type="button" id="copyCode" aria-label="Copy code" disabled>••••••</button>
+                <button type="button" id="copyQR" aria-label="Copy QR image" disabled><canvas id="qr"></canvas></button>
+                <button type="button" id="share" disabled aria-label="Copy link"></button>
+            </div>
+            <div class="view" id="incoming" hidden>
+                <img class="word" src="receive.svg" alt="Receive">
+                <label for="roomInput">Enter the code</label>
+                <div class="otp"><span></span><span></span><span></span><span></span><span></span><span></span>
+                    <input id="roomInput" aria-label="Six-digit code" inputmode="numeric" autocomplete="one-time-code"
+                        maxlength="6">
+                </div>
+            </div>
+            <button class="circle" id="done">Done</button>
+        </form>
+    </dialog>
+    <dialog id="imageDialog"><button id="closeImage" aria-label="Close"></button>
+        <p id="imageTitle"></p><button id="copyPreview" aria-label="Copy image"><img id="imageFull"
+                alt="Preview"></button>
+    </dialog>
+    <div id="toast" role="status"></div>
+</body>
+
+</html>
