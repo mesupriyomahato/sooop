@@ -736,3 +736,8 @@ form:before {
     filter: blur(1px);
     opacity: .16
 }
+
+
+.tools .actions {
+    display: none !important;
+}
