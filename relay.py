@@ -116,8 +116,22 @@ def local_group(ws):
     return "lan:" + hmac.digest(secret, network.encode(), "sha256").hex()
 
 
-async def announce(room, uid, target):
-    await send(room['peers'][uid], dict(kind="nearby", uid=target))
+def local_candidate(line):
+    fields = line.split()
+    if len(fields) < 8 or fields[6:8] != ["typ", "host"]:
+        return False
+    host = fields[4].lower()
+    if host.endswith(".local"):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return any(addr in net for net in LAN_RANGES)
+
+
+LAN_RANGES = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12",
+    "192.168.0.0/16", "fc00::/7", "fe80::/10")))
 
 
 async def configure_ice(room, ids):
@@ -151,7 +165,7 @@ async def live(ws: WebSocket):
         if not isinstance(request, dict):
             return await ws.close(code=4401)
         if request.get('action') == 'local':
-            if request.get('version') != 2:
+            if request.get('version') != 3:
                 return await ws.close(code=4410)
             try:
                 group = local_group(ws)
@@ -159,7 +173,7 @@ async def live(ws: WebSocket):
                 return await ws.close(code=4410)
             if group not in rooms and len(rooms) >= 500:
                 return await ws.close(code=4408)
-            room = rooms.setdefault(group, {'hosts': set(), 'peers': {}, 'approval': set()})
+            room = rooms.setdefault(group, {'hosts': set(), 'peers': {}})
             if len(room['peers']) >= 8:
                 return await ws.close(code=4408)
             room_code = group
@@ -168,9 +182,6 @@ async def live(ws: WebSocket):
             room['peers'][uid] = ws
             peer_rooms[uid] = group
             await ws.send_json(dict(kind='welcome', uid=uid, code=None, others=[], nearby=others))
-            for other in others:
-                if other in room['peers']:
-                    await announce(room, other, uid)
         elif request.get('action') == 'create':
             if len(rooms) >= 500:
                 return await ws.close(code=4408)
@@ -228,29 +239,18 @@ async def live(ws: WebSocket):
             if not isinstance(target, str) or target == uid or target not in room['peers']:
                 continue
             if room_code.startswith("lan:"):
-                approved = room["approval"]
-                if kind == "approve":
-                    if (uid, target) in approved:
-                        continue
-                    approved.add((uid, target))
-                    if (target, uid) in approved:
-                        first, second = sorted((uid, target))
-                        await configure_ice(room, [first, second])
-                        await send(room["peers"][first], dict(kind="paired", uid=second))
-                    else:
-                        await send(room["peers"][target], dict(kind="request", uid=uid))
-                    continue
-                if (uid, target) not in approved or (target, uid) not in approved:
-                    continue
                 if kind == "ice":
                     candidate = message.get("candidate")
-                    if isinstance(candidate, str) and candidate.startswith("candidate:") and len(candidate) < 2048:
+                    if isinstance(candidate, str) and candidate.startswith("candidate:") and len(candidate) < 2048 and local_candidate(candidate):
                         await send(room["peers"][target], dict(kind="ice", uid=uid, candidate=candidate))
                     continue
             sdp = message.get('sdp')
             if (kind in ('offer','answer') and isinstance(target,str) and target in room['peers']
                     and isinstance(sdp,str) and len(sdp)<60000 and sdp.startswith('v=0')
                     and 'm=application' in sdp and 'm=audio' not in sdp and 'm=video' not in sdp):
+                if room_code.startswith("lan:"):
+                    sdp = "".join(line for line in sdp.splitlines(True)
+                                  if not line.lower().startswith("a=candidate:") or local_candidate(line))
                 await send(room['peers'][target],dict(kind=kind,uid=uid,sdp=sdp))
     except (WebSocketDisconnect, asyncio.TimeoutError, json.JSONDecodeError, KeyError):
         pass
@@ -259,8 +259,6 @@ async def live(ws: WebSocket):
         room = rooms.get(room_code) if room_code else None
         if room:
             room['hosts'].discard(uid)
-            if 'approval' in room:
-                room['approval'] = {pair for pair in room['approval'] if uid not in pair}
         if room and not room['hosts']:
             rooms.pop(room_code, None)
             remaining = list(room['peers'].values())
