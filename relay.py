@@ -1,5 +1,7 @@
 """Single-process WebRTC rendezvous. Shared content travels over browser data channels."""
 import asyncio
+import ipaddress
+import re
 import hmac
 import json
 import os
@@ -98,6 +100,32 @@ def new_code():
             return code
 
 
+def local_group(ws):
+    # Render appends the connecting address at the trusted edge.
+    address = ws.client.host if ws.client else ""
+    if os.getenv("RENDER"):
+        address = ws.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+    ip = ipaddress.ip_address(address)
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if os.getenv("RENDER") and not ip.is_global:
+        raise ValueError("Missing public client address")
+    if ip.is_loopback or ip.is_private:
+        return "lan:direct"
+    network = str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 else str(ip)
+    return "lan:" + hmac.digest(secret, network.encode(), "sha256").hex()
+
+
+def local_description(sdp):
+    # Require link-local mDNS host candidates. Reject numeric and relay addresses.
+    candidates = [line.split() for line in sdp.splitlines() if line.lower().startswith("a=candidate:")]
+    return bool(candidates) and all(
+        len(fields) >= 8 and fields[2].lower() == "udp"
+        and re.fullmatch(r"[a-zA-Z0-9-]{1,63}\.local\.?", fields[4], re.I)
+        and fields[6:8] == ["typ", "host"] for fields in candidates
+    )
+
+
 @app.websocket('/live')
 async def live(ws: WebSocket):
     origin = urlsplit(ws.headers.get('origin', ''))
@@ -111,7 +139,25 @@ async def live(ws: WebSocket):
         request = await asyncio.wait_for(ws.receive_json(), 10)
         if not isinstance(request, dict):
             return await ws.close(code=4401)
-        if request.get('action') == 'create':
+        if request.get('action') == 'local':
+            try:
+                group = local_group(ws)
+            except ValueError:
+                return await ws.close(code=4410)
+            if group not in rooms and len(rooms) >= 500:
+                return await ws.close(code=4408)
+            room = rooms.setdefault(group, {'hosts': set(), 'peers': {}})
+            if len(room['peers']) >= 8:
+                return await ws.close(code=4408)
+            room_code = group
+            others = list(room['peers'])
+            room['hosts'].add(uid)
+            room['peers'][uid] = ws
+            peer_rooms[uid] = group
+            await ws.send_json(dict(kind='welcome', uid=uid, code=None, others=others))
+            await asyncio.gather(*(send(room['peers'][key], dict(kind='joined', uid=uid))
+                                   for key in others if key in room['peers']))
+        elif request.get('action') == 'create':
             if len(rooms) >= 500:
                 return await ws.close(code=4408)
             identity = read_cookie(ws)
@@ -167,6 +213,9 @@ async def live(ws: WebSocket):
             if (kind in ('offer','answer') and isinstance(target,str) and target in room['peers']
                     and isinstance(sdp,str) and len(sdp)<60000 and sdp.startswith('v=0')
                     and 'm=application' in sdp and 'm=audio' not in sdp and 'm=video' not in sdp):
+                if room_code.startswith('lan:') and not local_description(sdp):
+                    await send(ws, dict(kind='local_unavailable'))
+                    continue
                 await send(room['peers'][target],dict(kind=kind,uid=uid,sdp=sdp))
     except (WebSocketDisconnect, asyncio.TimeoutError, json.JSONDecodeError, KeyError):
         pass

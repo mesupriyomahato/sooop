@@ -10,6 +10,13 @@
     <script src="qr.js" defer></script>
     <script type="module" src="room.js"></script>
 
+    <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-WLXS7TNS"></script>
+    <script>
+        window.dataLayer = window.dataLayer || [];
+        function gtag() { dataLayer.push(arguments); }
+        gtag('js', new Date());
+    </script>
+
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
     <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
@@ -18,6 +25,19 @@
 
 <body>
     <header><img src="logo.svg" alt="sooop" height="80">
+        <div class="modes" role="group" aria-label="Sharing mode">
+            <button id="locked" aria-label="Locked, connect with a code" title="Locked · Pair with a code"
+                aria-pressed="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor">
+                    <path
+                        d="M208,80H176V56a48,48,0,0,0-96,0V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80ZM96,56a32,32,0,0,1,64,0V80H96ZM208,208H48V96H208V208Z" />
+                </svg></button>
+            <button id="local" aria-label="Unlocked, share with everyone in local mode"
+                title="Unlocked · Share with everyone nearby" aria-pressed="false"><svg
+                    xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor">
+                    <path
+                        d="M208,80H96V56a32,32,0,0,1,32-32c15.37,0,29.2,11,32.16,25.59a8,8,0,0,0,15.68-3.18C171.32,24.15,151.2,8,128,8A48.05,48.05,0,0,0,80,56V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80Zm0,128H48V96H208V208Z" />
+                </svg></button>
+        </div>
         <button class="circle" id="connect"><span id="beam" aria-hidden="true"></span><span id="status"
                 aria-live="polite">Connect</span></button>
     </header>
