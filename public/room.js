@@ -22924,6 +22924,7 @@ const limit = 2_000_000_000;
 const memoryLimit = 100 * 1024 * 1024;
 const previewLimit = 20 * 1024 * 1024;
 const transferWindow = 512 * 1024;
+const receiveWindow = 2 * 1024 * 1024;
 const textLimit = 1_000_000;
 const legacyTextLimit = 12_000;
 const textEncoder = new TextEncoder();
@@ -23146,6 +23147,114 @@ function updateRefreshGuard() {
   else window.removeEventListener("beforeunload", warnBeforeRefresh);
 }
 
+// Discovery only lists possible devices. Both sides must approve before signaling.
+const nearby = new Map();
+const devices = document.createElement("button");
+devices.id = "nearbyDevices";
+devices.hidden = true;
+devices.style.cssText =
+  "position:absolute;right:3%;font-size:12px;max-width:26%;line-height:1.45";
+el("connect").after(devices);
+el("local").title = "Nearby Â· Choose a device";
+el("local").setAttribute("aria-label", "Nearby sharing");
+const panel = document.createElement("dialog");
+panel.id = "nearbyPanel";
+panel.setAttribute("aria-label", "Nearby devices");
+panel.style.cssText =
+  "width:min(360px,92vw);padding:22px;background:#252525;color:white;font-size:14px";
+const heading = document.createElement("strong");
+const hint = document.createElement("p");
+hint.style.cssText = "color:#ccc;line-height:1.5";
+const rows = document.createElement("div");
+const done = document.createElement("button");
+done.textContent = "Done";
+done.style.cssText =
+  "padding:12px 20px;border-radius:30px;background:var(--blue);margin-top:16px";
+done.onclick = () => panel.close();
+panel.append(heading, hint, rows, done);
+document.body.append(panel);
+panel.addEventListener("close", () => {
+  if (panel.contains(el("toast"))) document.body.append(el("toast"));
+});
+const tag = (id) => id.slice(0, 6).toUpperCase();
+function refreshDevices() {
+  devices.hidden = !localMode;
+  if (!localMode) return;
+  const connected = [...peers.values()].filter(
+    (p) => p.channel?.readyState === "open"
+  ).length;
+  devices.textContent = connected
+    ? connected + " connected"
+    : nearby.size
+    ? "Devices (" + nearby.size + ")"
+    : "Nearby";
+  heading.textContent = !socket
+    ? "Discovery offline"
+    : uid
+    ? "This device Â· " + tag(uid)
+    : "Finding devicesâ€¦";
+  hint.textContent = !socket
+    ? "Use Locked mode to pair by QR or code."
+    : nearby.size
+    ? "Match the label on the other screen. Tap Allow on both devices to share your text and file list."
+    : "Select Unlocked on both devices. If they use different network addresses, use the QR in Locked mode.";
+  rows.replaceChildren();
+  for (const [id, item] of nearby) {
+    const peer = peers.get(id);
+    const row = document.createElement("div");
+    row.style.cssText =
+      "display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid #404040";
+    const label = document.createElement("span");
+    label.textContent =
+      tag(id) + (item.requested && !item.allowed ? " Â· Request" : "");
+    const allow = document.createElement("button");
+    allow.style.cssText =
+      "background:#383838;padding:10px 15px;border-radius:24px";
+    allow.textContent = peer?.failed
+      ? "Reconnect"
+      : peer?.channel?.readyState === "open"
+      ? "Connected"
+      : peer
+      ? "Pairingâ€¦"
+      : item.allowed
+      ? "Waitingâ€¦"
+      : "Allow";
+    allow.disabled = item.allowed && !peer?.failed;
+    allow.onclick = () => {
+      if (socket?.readyState !== WebSocket.OPEN || !nearby.has(id)) return;
+      if (peer?.failed) {
+        if (
+          !connected ||
+          confirm("Reconnect all nearby devices? Active transfers will stop.")
+        )
+          connect("local");
+        return;
+      }
+      item.allowed = true;
+      socket.send(JSON.stringify({ kind: "approve", target: id }));
+      refreshDevices();
+    };
+    row.append(label, allow);
+    rows.append(row);
+  }
+}
+devices.onclick = () => {
+  refreshDevices();
+  panel.showModal();
+};
+panel.onclick = (event) => {
+  if (event.target === panel) panel.close();
+};
+function discover(id, requested = false) {
+  const item = nearby.get(id) || {};
+  item.requested ||= requested;
+  nearby.set(id, item);
+  refreshDevices();
+  if (!panel.open && !peers.size) panel.showModal();
+  else if (!panel.open && requested)
+    notify("Sharing request", "info", "Open Devices to review " + tag(id));
+}
+
 let localMode = false;
 let retryLocal;
 let localWarning = false;
@@ -23170,8 +23279,11 @@ function changeMode(local) {
   el("connect").hidden = local;
   el("locked").setAttribute("aria-pressed", String(!local));
   el("local").setAttribute("aria-pressed", String(local));
-  if (local) connect("local");
-  else notify("Locked Â· Connect with a code");
+  devices.hidden = !local;
+  if (local) {
+    connect("local");
+    panel.showModal();
+  } else notify("Locked Â· Connect with a code");
 }
 
 el("locked").onclick = () => changeMode(false);
@@ -23180,7 +23292,7 @@ el("local").onclick = () => changeMode(true);
 function localUnavailable() {
   if (localWarning || !localMode) return;
   localWarning = true;
-  notify("Local discovery unavailable for a device. Try Locked mode.");
+  notify("Direct connection failed", "warning", "Open Nearby to reconnect.");
 }
 
 let joining = false;
@@ -23190,6 +23302,7 @@ function status() {
   const open = all.filter((p) => p.channel?.readyState === "open");
   const busy = joining || all.some((p) => !p.failed && !open.includes(p));
   if (localMode) {
+    refreshDevices();
     el("local").title = "Unlocked Â· " + open.length + " connected";
     if (all.some((peer) => peer.failed)) localUnavailable();
     return;
@@ -23606,7 +23719,7 @@ function waitForCapacity(channel, transfer, next) {
     return (
       channel.bufferedAmount <= transferWindow &&
       (transfer.token === null ||
-        next - transfer.acknowledged <= transferWindow)
+        next - transfer.acknowledged <= transfer.windowBytes)
     );
   }
   if (ready()) return;
@@ -23654,6 +23767,7 @@ async function transmit(peer, id, requestedToken) {
   const transfer = {
     id,
     token,
+    windowBytes: peer.windowBytes || transferWindow,
     name: downloadName(file),
     size: file.size,
     acknowledged: 0,
@@ -23663,7 +23777,7 @@ async function transmit(peer, id, requestedToken) {
   peer.sending = transfer;
   updateSendProgress();
   try {
-    // Amortize file reads while respecting the receiver's 512 KiB window.
+    // Keep disk reads bounded independently of the negotiated receive window.
     const messageLimit = peer.pc.sctp?.maxMessageSize || 65536;
     const chunkSize = Math.min(32768, messageLimit - 4);
     if (chunkSize <= 0) throw new Error("Unsupported message size");
@@ -23740,7 +23854,11 @@ function receiveChunk(transfer, data) {
     if (transfer.bytes > transfer.file.size)
       return abortTransfer("Invalid transfer size");
     transfer.parts.push(chunk);
-    if (transfer.token !== null) {
+    const report =
+      transfer.bytes === transfer.file.size ||
+      transfer.bytes - (transfer.lastReport || 0) >= 131072;
+    if (report) transfer.lastReport = transfer.bytes;
+    if (transfer.token !== null && report) {
       send(transfer.peer, {
         kind: "file-progress",
         token: transfer.token,
@@ -23752,18 +23870,30 @@ function receiveChunk(transfer, data) {
 
   transfer.queued += chunk.byteLength;
   if (
-    transfer.queued > transferWindow ||
+    transfer.queued > receiveWindow ||
     transfer.bytes + transfer.queued > transfer.file.size
   ) {
     return abortTransfer("Invalid transfer size");
   }
+  // Group small packets into fewer disk writes, flushing the last partial block.
+  transfer.batch ||= [];
+  transfer.batch.push(chunk);
+  transfer.batchSize = (transfer.batchSize || 0) + chunk.byteLength;
+  if (
+    transfer.batchSize < 131072 &&
+    transfer.bytes + transfer.queued < transfer.file.size
+  )
+    return;
+  const block = new Blob(transfer.batch);
+  transfer.batch = [];
+  transfer.batchSize = 0;
   transfer.writes = transfer.writes
     .then(async () => {
       if (receiving !== transfer) return;
-      await transfer.writer.write(chunk);
+      await transfer.writer.write(block);
       if (receiving !== transfer) return;
-      transfer.queued -= chunk.byteLength;
-      transfer.bytes += chunk.byteLength;
+      transfer.queued -= block.size;
+      transfer.bytes += block.size;
       send(transfer.peer, {
         kind: "file-progress",
         token: transfer.token,
@@ -23828,6 +23958,8 @@ function receive(peer, data) {
   if (!message || typeof message !== "object") return;
   if (message.kind === "file-capabilities" && message.disk === 1) {
     peer.diskProtocol = true;
+    peer.windowBytes =
+      message.receiveWindow === receiveWindow ? receiveWindow : transferWindow;
     peer.saveReceipt = message.saveReceipt === true;
     if (message.chunkedText === true && !peer.chunkedText) {
       peer.chunkedText = true;
@@ -23923,12 +24055,14 @@ function attach(peer, channel) {
     clearTimeout(peer.timeout);
     peer.failed = false;
     if (login.open) login.close();
+    if (panel.open) panel.close();
     notify("Device connected");
     if (!dirty) sendText(peer, textState());
     send(peer, { kind: "hello", name: deviceName });
     send(peer, {
       kind: "file-capabilities",
       disk: 1,
+      receiveWindow,
       chunkedText: true,
       saveReceipt: true,
     });
@@ -23948,11 +24082,29 @@ function attach(peer, channel) {
   };
 }
 
+let turnServer;
 function createPeer(id) {
   const pc = new RTCPeerConnection({
-    iceServers: localMode ? [] : [{ urls: "stun:stun.l.google.com:19302" }],
+    iceServers: [
+      { urls: "stun:stun.l.google.com:19302" },
+      ...(turnServer ? [turnServer] : []),
+    ],
   });
-  const peer = { id, pc, files: [] };
+  const peer = { id, pc, files: [], pendingIce: [] };
+  if (localMode) {
+    pc.onicecandidate = (event) => {
+      if (
+        !event.candidate ||
+        peers.get(id) !== peer ||
+        socket?.readyState !== WebSocket.OPEN
+      )
+        return;
+      const candidate = event.candidate.candidate;
+      if (peer.signaled)
+        socket.send(JSON.stringify({ kind: "ice", target: id, candidate }));
+      else peer.pendingIce.push(candidate);
+    };
+  }
   clearTimeout(timer);
   joining = false;
   peers.set(id, peer);
@@ -23967,25 +24119,14 @@ function createPeer(id) {
 function signalDescription(peer, kind) {
   if (peers.get(peer.id) !== peer || socket?.readyState !== WebSocket.OPEN)
     return;
-  let sdp = peer.pc.localDescription.sdp;
-  if (localMode) {
-    const lines = sdp.split("\r\n").filter((line) => {
-      if (!line.startsWith("a=candidate:")) return true;
-      const fields = line.split(/\s+/);
-      return (
-        fields[2]?.toLowerCase() === "udp" &&
-        fields[7] === "host" &&
-        /^[a-z0-9-]+\.local\.?$/i.test(fields[4])
-      );
-    });
-    if (!lines.some((line) => line.startsWith("a=candidate:"))) {
-      peer.failed = true;
-      localUnavailable();
-      return;
-    }
-    sdp = lines.join("\r\n");
-  }
+  const sdp = peer.pc.localDescription.sdp;
   socket.send(JSON.stringify({ kind, target: peer.id, sdp }));
+  peer.signaled = true;
+  for (const candidate of peer.pendingIce) {
+    if (!sdp.includes(candidate))
+      socket.send(JSON.stringify({ kind: "ice", target: peer.id, candidate }));
+  }
+  peer.pendingIce.length = 0;
 }
 
 async function makeOffer(id) {
@@ -23994,7 +24135,7 @@ async function makeOffer(id) {
   try {
     attach(peer, peer.pc.createDataChannel("relay"));
     await peer.pc.setLocalDescription(await peer.pc.createOffer());
-    await waitForIce(peer.pc);
+    if (!localMode) await waitForIce(peer.pc);
     signalDescription(peer, "offer");
   } catch {
     peer.failed = true;
@@ -24025,7 +24166,7 @@ async function answerOffer(id, sdp) {
     peer.pc.ondatachannel = (event) => attach(peer, event.channel);
     await peer.pc.setRemoteDescription({ type: "offer", sdp });
     await peer.pc.setLocalDescription(await peer.pc.createAnswer());
-    await waitForIce(peer.pc);
+    if (!localMode) await waitForIce(peer.pc);
     if (peers.get(id) === peer && socket?.readyState === WebSocket.OPEN) {
       signalDescription(peer, "answer");
     }
@@ -24039,6 +24180,8 @@ function clearRoom(preserve = false) {
   if (el("imageDialog").open) el("imageDialog").close();
   clearTimeout(debounce);
   clearTimeout(timer);
+  turnServer = undefined;
+  nearby.clear();
   socket?.close();
   socket = undefined;
   uid = undefined;
@@ -24080,22 +24223,66 @@ function connect(action, code) {
   );
   socket = ws;
   updateRefreshGuard();
-  ws.onopen = () => ws.send(JSON.stringify({ action, code }));
-  ws.onmessage = async (event) => {
+  ws.onopen = () => ws.send(JSON.stringify({ action, code, version: 2 }));
+  // Process descriptions before the candidates that follow them.
+  let processing = Promise.resolve();
+  ws.onmessage = (event) => {
+    processing = processing
+      .then(() => handleSignal(event))
+      .catch(() => {
+        if (socket === ws)
+          notify("Pairing interrupted", "warning", "Disconnect and try again.");
+      });
+  };
+  async function handleSignal(event) {
     if (ws !== socket) return;
     const message = JSON.parse(event.data);
+    if (message.kind === "iceConfig") {
+      const { urls, username, credential } = message;
+      turnServer = { urls, username, credential };
+      return;
+    }
     if (message.kind === "local_unavailable") localUnavailable();
     if (message.kind === "welcome") {
-      if (localMode) notify("Unlocked Â· Sharing with nearby unlocked devices");
+      if (localMode && !Array.isArray(message.nearby)) {
+        ws.close();
+        notify("Server update required");
+        return;
+      }
       uid = message.uid;
       roomCode = message.code;
+      if (localMode) for (const id of message.nearby) discover(id);
       if (roomCode) showCode();
       if (dirty) publish();
-      for (const id of message.others) if (uid < id) makeOffer(id);
+      if (!localMode)
+        for (const id of message.others) if (uid < id) makeOffer(id);
       status();
     }
+    if (localMode) {
+      const id = message.uid;
+      if (message.kind === "nearby" || message.kind === "request")
+        return discover(id, message.kind === "request");
+      if (message.kind === "left") {
+        nearby.delete(id);
+        disconnect(id);
+        refreshDevices();
+        return;
+      }
+      if (!nearby.get(id)?.allowed) return;
+      if (message.kind === "paired") return makeOffer(id);
+      if (message.kind === "ice") {
+        const peer = peers.get(id);
+        if (peer?.pc.remoteDescription) {
+          await peer.pc
+            .addIceCandidate({ candidate: message.candidate, sdpMLineIndex: 0 })
+            .catch(() => {});
+        }
+        return;
+      }
+    }
     if (message.kind === "joined" && uid < message.uid) makeOffer(message.uid);
-    if (message.kind === "offer") answerOffer(message.uid, message.sdp);
+    if (message.kind === "offer" && !peers.has(message.uid))
+      return answerOffer(message.uid, message.sdp);
     if (message.kind === "answer") {
       const peer = peers.get(message.uid);
       if (peer)
@@ -24112,12 +24299,16 @@ function connect(action, code) {
       clearRoom();
       notify("Device disconnected");
     }
-  };
+  }
   ws.onclose = (event) => {
     if (ws !== socket) return;
     clearRoom(true);
     if (action === "local") {
       if ([4408, 4410, 4401].includes(event.code)) {
+        hint.textContent =
+          event.code === 4408
+            ? "This group is full."
+            : "Network address unavailable. Use Locked mode.";
         notify(
           event.code === 4408
             ? "Local room full. Use Locked mode."

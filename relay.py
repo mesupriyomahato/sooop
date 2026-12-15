@@ -1,7 +1,7 @@
 """Single-process WebRTC rendezvous. Shared content travels over browser data channels."""
 import asyncio
+import base64
 import ipaddress
-import re
 import hmac
 import json
 import os
@@ -116,14 +116,25 @@ def local_group(ws):
     return "lan:" + hmac.digest(secret, network.encode(), "sha256").hex()
 
 
-def local_description(sdp):
-    # Require link-local mDNS host candidates. Reject numeric and relay addresses.
-    candidates = [line.split() for line in sdp.splitlines() if line.lower().startswith("a=candidate:")]
-    return bool(candidates) and all(
-        len(fields) >= 8 and fields[2].lower() == "udp"
-        and re.fullmatch(r"[a-zA-Z0-9-]{1,63}\.local\.?", fields[4], re.I)
-        and fields[6:8] == ["typ", "host"] for fields in candidates
-    )
+async def announce(room, uid, target):
+    await send(room['peers'][uid], dict(kind="nearby", uid=target))
+
+
+async def configure_ice(room, ids):
+    # Optional coturn REST credentials. Never send the static secret to browsers.
+    key = os.getenv("TURN_SHARED_SECRET")
+    urls = [url.strip() for url in os.getenv("TURN_URLS", "").split(",")
+            if url.strip().startswith(("turn:", "turns:"))]
+    if not key or not urls:
+        return
+    for ident in ids:
+        client = room["peers"].get(ident)
+        if client is None:
+            continue
+        user = f"{int(time.time()) + 3600}:{ident}"
+        digest = hmac.digest(key.encode(), user.encode(), "sha1")
+        await send(client, dict(kind="iceConfig", urls=urls, username=user,
+                                 credential=base64.b64encode(digest).decode()))
 
 
 @app.websocket('/live')
@@ -140,13 +151,15 @@ async def live(ws: WebSocket):
         if not isinstance(request, dict):
             return await ws.close(code=4401)
         if request.get('action') == 'local':
+            if request.get('version') != 2:
+                return await ws.close(code=4410)
             try:
                 group = local_group(ws)
             except ValueError:
                 return await ws.close(code=4410)
             if group not in rooms and len(rooms) >= 500:
                 return await ws.close(code=4408)
-            room = rooms.setdefault(group, {'hosts': set(), 'peers': {}})
+            room = rooms.setdefault(group, {'hosts': set(), 'peers': {}, 'approval': set()})
             if len(room['peers']) >= 8:
                 return await ws.close(code=4408)
             room_code = group
@@ -154,9 +167,10 @@ async def live(ws: WebSocket):
             room['hosts'].add(uid)
             room['peers'][uid] = ws
             peer_rooms[uid] = group
-            await ws.send_json(dict(kind='welcome', uid=uid, code=None, others=others))
-            await asyncio.gather(*(send(room['peers'][key], dict(kind='joined', uid=uid))
-                                   for key in others if key in room['peers']))
+            await ws.send_json(dict(kind='welcome', uid=uid, code=None, others=[], nearby=others))
+            for other in others:
+                if other in room['peers']:
+                    await announce(room, other, uid)
         elif request.get('action') == 'create':
             if len(rooms) >= 500:
                 return await ws.close(code=4408)
@@ -174,6 +188,7 @@ async def live(ws: WebSocket):
                 room["hosts"].add(uid)
                 room["peers"][uid] = ws
                 peer_rooms[uid] = room_code
+                await configure_ice(room, [uid, *others])
                 await ws.send_json(dict(kind='welcome',uid=uid,code=room_code,others=others))
                 await asyncio.gather(*(send(room["peers"][key],dict(kind="joined",uid=uid)) for key in others if key in room["peers"]))
             else:
@@ -195,6 +210,7 @@ async def live(ws: WebSocket):
             others = list(room['peers'])
             room['peers'][uid] = ws
             peer_rooms[uid] = room_code
+            await configure_ice(room, [uid, *others])
             await ws.send_json(dict(kind='welcome', uid=uid, code=None, others=others))
             await asyncio.gather(*(send(peer,dict(kind='joined',uid=uid)) for peer in room['peers'].values() if peer is not ws))
         else:
@@ -209,13 +225,32 @@ async def live(ws: WebSocket):
                 break
             kind = message.get('kind')
             target = message.get('target')
+            if not isinstance(target, str) or target == uid or target not in room['peers']:
+                continue
+            if room_code.startswith("lan:"):
+                approved = room["approval"]
+                if kind == "approve":
+                    if (uid, target) in approved:
+                        continue
+                    approved.add((uid, target))
+                    if (target, uid) in approved:
+                        first, second = sorted((uid, target))
+                        await configure_ice(room, [first, second])
+                        await send(room["peers"][first], dict(kind="paired", uid=second))
+                    else:
+                        await send(room["peers"][target], dict(kind="request", uid=uid))
+                    continue
+                if (uid, target) not in approved or (target, uid) not in approved:
+                    continue
+                if kind == "ice":
+                    candidate = message.get("candidate")
+                    if isinstance(candidate, str) and candidate.startswith("candidate:") and len(candidate) < 2048:
+                        await send(room["peers"][target], dict(kind="ice", uid=uid, candidate=candidate))
+                    continue
             sdp = message.get('sdp')
             if (kind in ('offer','answer') and isinstance(target,str) and target in room['peers']
                     and isinstance(sdp,str) and len(sdp)<60000 and sdp.startswith('v=0')
                     and 'm=application' in sdp and 'm=audio' not in sdp and 'm=video' not in sdp):
-                if room_code.startswith('lan:') and not local_description(sdp):
-                    await send(ws, dict(kind='local_unavailable'))
-                    continue
                 await send(room['peers'][target],dict(kind=kind,uid=uid,sdp=sdp))
     except (WebSocketDisconnect, asyncio.TimeoutError, json.JSONDecodeError, KeyError):
         pass
@@ -224,6 +259,8 @@ async def live(ws: WebSocket):
         room = rooms.get(room_code) if room_code else None
         if room:
             room['hosts'].discard(uid)
+            if 'approval' in room:
+                room['approval'] = {pair for pair in room['approval'] if uid not in pair}
         if room and not room['hosts']:
             rooms.pop(room_code, None)
             remaining = list(room['peers'].values())
