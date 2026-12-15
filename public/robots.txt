@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /live
+Disallow: /health
+Disallow: /*?code=
+
+Sitemap: https://sooop.app/sitemap.xml

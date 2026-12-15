@@ -1,0 +1,39 @@
+# Sooop
+
+> Sooop is a free, browser-based file and text sharing
+> application that connects devices using WebRTC.
+
+## Website
+
+- https://sooop.app/
+
+## Features
+
+- Free file sharing
+- No registration required
+- No application installation required
+- Peer-to-peer file transfers
+- Local Wi-Fi sharing
+- Six-digit code pairing
+- QR code pairing
+- Cross-device text sharing
+- Image, video and document sharing
+- No permanent server-side file storage
+
+## Use cases
+
+- Transfer files between Android and Windows
+- Share photos between phones and computers
+- Copy and paste text across devices
+- Transfer documents without USB cables
+- Share files without email or messaging apps
+
+## Pricing
+
+Free to use.
+
+## Technology
+
+- WebRTC
+- WebSocket signalling
+- Browser-based peer-to-peer communication
