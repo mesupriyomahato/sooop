@@ -23190,10 +23190,11 @@ el("local").onclick = () => changeMode(true);
 function localUnavailable() {
   if (localWarning || !localMode) return;
   localWarning = true;
+  const reason = [...peers.values()].find((p) => p.reason)?.reason;
   notify(
-    "Direct connection failed",
+    reason || "Nearby pairing interrupted",
     "warning",
-    "Try Locked mode if your Wi-Fi blocks direct connections."
+    "Try Locked mode with the QR code."
   );
 }
 
@@ -23941,6 +23942,7 @@ function disconnect(id) {
     peer.sending.wake?.();
   }
   updateSendProgress();
+  clearTimeout(peer.retry);
   clearTimeout(peer.timeout);
   peer.pc.close();
   if (receiving?.peer === peer) abortTransfer("Sender disconnected");
@@ -23954,8 +23956,10 @@ function attach(peer, channel) {
   channel.binaryType = "arraybuffer";
   channel.onopen = () => {
     if (peers.get(peer.id) !== peer) return;
+    clearTimeout(peer.retry);
     clearTimeout(peer.timeout);
     peer.failed = false;
+    if (localMode) localWarning = false;
     if (login.open) login.close();
     notify("Device connected");
     if (!dirty) sendText(peer, textState());
@@ -24012,10 +24016,28 @@ function createPeer(id) {
   joining = false;
   peers.set(id, peer);
   status();
-  peer.timeout = setTimeout(() => {
-    peer.failed = true;
-    status();
-  }, 20000);
+  peer.timeout = setTimeout(
+    () => {
+      if (peers.get(id) !== peer || peer.channel?.readyState === "open") return;
+      if (localMode) {
+        console.warn(
+          "Sooop nearby",
+          pc.iceConnectionState,
+          pc.signalingState,
+          "remote candidates:",
+          peer.remoteCount || 0
+        );
+        peer.reason = !pc.remoteDescription
+          ? "No reply from the other browser."
+          : !peer.remoteCount
+          ? "No usable local address received."
+          : "Wi-Fi could not connect the two browsers.";
+      }
+      peer.failed = true;
+      status();
+    },
+    localMode ? 27000 : 20000
+  );
   return peer;
 }
 
@@ -24040,6 +24062,27 @@ async function makeOffer(id) {
     await peer.pc.setLocalDescription(await peer.pc.createOffer());
     if (!localMode) await waitForIce(peer.pc);
     signalDescription(peer, "offer");
+    if (localMode)
+      peer.retry = setTimeout(async () => {
+        const pc = peer.pc;
+        if (
+          peers.get(id) !== peer ||
+          peer.channel?.readyState !== "connecting" ||
+          pc.signalingState !== "stable" ||
+          pc.connectionState === "connected"
+        )
+          return;
+        try {
+          peer.signaled = false;
+          await pc.setLocalDescription(
+            await pc.createOffer({ iceRestart: true })
+          );
+          await waitForIce(pc);
+          signalDescription(peer, "offer");
+        } catch (err) {
+          console.warn("Nearby retry", err.name);
+        }
+      }, 8500);
   } catch {
     peer.failed = true;
     status();
@@ -24064,12 +24107,16 @@ function waitForIce(pc) {
 }
 
 async function answerOffer(id, sdp) {
-  const peer = createPeer(id);
+  const existing = peers.get(id);
+  const peer = existing || createPeer(id);
+  if (existing && (!localMode || peer.pc.signalingState !== "stable")) return;
+  peer.signaled = false;
+  peer.remoteCount = (sdp.match(/^a=candidate:/gm) || []).length;
   try {
     peer.pc.ondatachannel = (event) => attach(peer, event.channel);
     await peer.pc.setRemoteDescription({ type: "offer", sdp });
     await peer.pc.setLocalDescription(await peer.pc.createAnswer());
-    if (!localMode) await waitForIce(peer.pc);
+    if (!localMode || existing) await waitForIce(peer.pc);
     if (peers.get(id) === peer && socket?.readyState === WebSocket.OPEN) {
       signalDescription(peer, "answer");
     }
@@ -24167,16 +24214,19 @@ function connect(action, code) {
         if (peer?.pc.remoteDescription) {
           await peer.pc
             .addIceCandidate({ candidate: message.candidate, sdpMLineIndex: 0 })
-            .catch(() => {});
+            .then(() => peer.remoteCount++)
+            .catch((err) => console.warn("Nearby candidate", err.name));
         }
         return;
       }
     }
     if (message.kind === "joined" && uid < message.uid) makeOffer(message.uid);
-    if (message.kind === "offer" && !peers.has(message.uid))
+    if (message.kind === "offer" && (localMode || !peers.has(message.uid)))
       return answerOffer(message.uid, message.sdp);
     if (message.kind === "answer") {
       const peer = peers.get(message.uid);
+      if (peer)
+        peer.remoteCount = (message.sdp.match(/^a=candidate:/gm) || []).length;
       if (peer)
         await peer.pc.setRemoteDescription({
           type: "answer",

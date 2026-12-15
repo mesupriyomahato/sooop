@@ -100,7 +100,7 @@ def new_code():
             return code
 
 
-def local_group(ws):
+def client_address(ws):
     # Render appends the connecting address at the trusted edge.
     address = ws.client.host if ws.client else ""
     if os.getenv("RENDER"):
@@ -110,13 +110,18 @@ def local_group(ws):
         ip = ip.ipv4_mapped
     if os.getenv("RENDER") and not ip.is_global:
         raise ValueError("Missing public client address")
+    return ip
+
+
+def local_group(ws):
+    ip = client_address(ws)
     if ip.is_loopback or ip.is_private:
         return "lan:direct"
     network = str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 else str(ip)
     return "lan:" + hmac.digest(secret, network.encode(), "sha256").hex()
 
 
-def local_candidate(line):
+def local_candidate(line, prefix=None):
     fields = line.split()
     if len(fields) < 8 or fields[6:8] != ["typ", "host"]:
         return False
@@ -127,6 +132,8 @@ def local_candidate(line):
         addr = ipaddress.ip_address(host)
     except ValueError:
         return False
+    if prefix and addr.version == 6 and addr in prefix:
+        return True
     return any(addr in net for net in LAN_RANGES)
 
 
@@ -169,6 +176,8 @@ async def live(ws: WebSocket):
                 return await ws.close(code=4410)
             try:
                 group = local_group(ws)
+                ip = client_address(ws)
+                prefix = ipaddress.ip_network((ip, 64), strict=False) if ip.version == 6 and ip.is_global else None
             except ValueError:
                 return await ws.close(code=4410)
             if group not in rooms and len(rooms) >= 500:
@@ -241,7 +250,7 @@ async def live(ws: WebSocket):
             if room_code.startswith("lan:"):
                 if kind == "ice":
                     candidate = message.get("candidate")
-                    if isinstance(candidate, str) and candidate.startswith("candidate:") and len(candidate) < 2048 and local_candidate(candidate):
+                    if isinstance(candidate, str) and candidate.startswith("candidate:") and len(candidate) < 2048 and local_candidate(candidate, prefix):
                         await send(room["peers"][target], dict(kind="ice", uid=uid, candidate=candidate))
                     continue
             sdp = message.get('sdp')
@@ -250,7 +259,7 @@ async def live(ws: WebSocket):
                     and 'm=application' in sdp and 'm=audio' not in sdp and 'm=video' not in sdp):
                 if room_code.startswith("lan:"):
                     sdp = "".join(line for line in sdp.splitlines(True)
-                                  if not line.lower().startswith("a=candidate:") or local_candidate(line))
+                                  if not line.lower().startswith("a=candidate:") or local_candidate(line, prefix))
                 await send(room['peers'][target],dict(kind=kind,uid=uid,sdp=sdp))
     except (WebSocketDisconnect, asyncio.TimeoutError, json.JSONDecodeError, KeyError):
         pass
